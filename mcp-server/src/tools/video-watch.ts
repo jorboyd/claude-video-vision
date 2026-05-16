@@ -256,8 +256,12 @@ export function registerVideoWatch(server: McpServer): void {
       // 8. Build result
       const result: VideoWatchResult = { metadata, frames, audio };
 
-      // 9. Cleanup temp dir (only when not using session — session dir is persistent)
-      if (!useSession) {
+      // 9. Cleanup temp dir (only when not using session — session dir is persistent).
+      //    In descriptions mode the frame-describer subagent reads frames back from disk,
+      //    so workDir must survive the response. The OS / user is responsible for eventual
+      //    cleanup; enable_index=true is recommended for descriptions mode so frames land
+      //    in the deduped sessions dir under ~/.claude-video-vision/sessions/ instead.
+      if (!useSession && frameMode !== "descriptions") {
         rmSync(workDir, { recursive: true, force: true });
       }
 
@@ -303,21 +307,18 @@ export function registerVideoWatch(server: McpServer): void {
           }
         }
       } else {
-        // descriptions mode — return frame data for the frame-describer agent to process
+        // descriptions mode — return frame file paths for the frame-describer agent to Read.
+        // Do NOT embed base64 images: at ~50KB/frame, even modest segment counts produce
+        // multi-megabyte MCP responses that overflow the stdio JSON-RPC transport and trigger
+        // "Connection closed". The frame-describer subagent has the Read tool and fetches frames
+        // from disk by path.
+        const frameLines = frames
+          .map((f) => `- ${f.timestamp}: \`${f.sourcePath ?? "(no path — frame not persisted to disk)"}\``)
+          .join("\n");
         content.push({
           type: "text",
-          text: `## Frames (${frames.length} extracted at ${fps} fps)\nFrame mode is "descriptions" — use the frame-describer agent to generate text descriptions of these frames.\n\n${frames.map((f) => `- ${f.timestamp}`).join("\n")}`,
+          text: `## Frames (${frames.length} extracted at ${fps} fps)\nFrame mode is "descriptions" — invoke the claude-video-vision:frame-describer subagent with these paths. The agent reads each file and returns a text description.\n\n${frameLines}`,
         });
-        // Still include images so the agent can describe them
-        for (const frame of frames) {
-          if (frame.image) {
-            content.push({
-              type: "image",
-              data: frame.image,
-              mimeType: frameMimeType,
-            });
-          }
-        }
       }
 
       return { content: content as any };
